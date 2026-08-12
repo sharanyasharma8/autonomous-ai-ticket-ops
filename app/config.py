@@ -20,6 +20,11 @@ class Settings(BaseSettings):
     # Phase 1: relational store for tickets + audit data.
     # Defaults to a local Postgres instance matching docker-compose.yml.
     database_url: str = "postgresql+psycopg2://ticketops:ticketops@localhost:5432/ticketops"
+    redis_url: str = "redis://localhost:6379/0"
+
+    # Below this confidence, route_node marks a ticket for escalation
+    # instead of continuing (no auto-resolve path exists yet - Phase 3).
+    classification_confidence_threshold: float = 0.6
 
     api_v1_prefix: str = "/api/v1"
 

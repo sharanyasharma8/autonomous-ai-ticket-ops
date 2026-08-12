@@ -1,3 +1,4 @@
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -7,13 +8,27 @@ from app import crud
 from app.database import get_db
 from app.models import TicketStatus
 from app.schemas import TicketCreate, TicketList, TicketRead, TicketUpdate
+from app.tasks import process_new_ticket
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/tickets", tags=["tickets"])
 
 
 @router.post("", response_model=TicketRead, status_code=201)
 def create_ticket(payload: TicketCreate, db: Session = Depends(get_db)):
-    return crud.create_ticket(db, payload)
+    ticket = crud.create_ticket(db, payload)
+
+    # Ticket creation must succeed even if the broker/worker infra is
+    # down - intake processing is async by design, so a queueing
+    # failure degrades to "processed later than intended", not "ticket
+    # never created". The ticket simply stays OPEN until reprocessed.
+    try:
+        process_new_ticket.delay(str(ticket.id))
+    except Exception:
+        logger.exception("Failed to enqueue process_new_ticket for %s", ticket.id)
+
+    return ticket
 
 
 @router.get("", response_model=TicketList)

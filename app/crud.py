@@ -1,31 +1,26 @@
 """
-Data-access layer. Route handlers call these functions instead of
-touching the SQLAlchemy session directly - keeps app/routers thin and
-makes this logic reusable from the future Celery workers / LangGraph
-nodes without importing FastAPI.
+Data access functions (CRUD).
+
+Used by FastAPI routes and Celery tasks - keeps business logic
+out of the request handler so workers can reuse it.
 """
 import uuid
-from datetime import datetime, timezone
+from typing import Optional
 
-from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import Ticket, TicketStatus
 from app.schemas import TicketCreate, TicketUpdate
 
-_RESOLVED_STATUSES = {
-    TicketStatus.RESOLVED,
-    TicketStatus.AUTO_RESOLVED,
-    TicketStatus.CLOSED,
-}
-
 
 def create_ticket(db: Session, payload: TicketCreate) -> Ticket:
+    """Create a new ticket in OPEN state."""
     ticket = Ticket(
+        requester_email=payload.requester_email,
         title=payload.title,
         description=payload.description,
-        requester_email=payload.requester_email,
         priority=payload.priority,
+        status=TicketStatus.OPEN,
     )
     db.add(ticket)
     db.commit()
@@ -33,42 +28,36 @@ def create_ticket(db: Session, payload: TicketCreate) -> Ticket:
     return ticket
 
 
-def get_ticket(db: Session, ticket_id: uuid.UUID) -> Ticket | None:
+def get_ticket(db: Session, ticket_id: uuid.UUID) -> Optional[Ticket]:
+    """Fetch a ticket by ID."""
     return db.get(Ticket, ticket_id)
 
 
 def list_tickets(
     db: Session,
-    status: TicketStatus | None = None,
+    status: Optional[TicketStatus] = None,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[int, list[Ticket]]:
-    stmt = select(Ticket)
-    count_stmt = select(func.count()).select_from(Ticket)
+    """
+    List tickets with optional status filter and pagination.
 
-    if status is not None:
-        stmt = stmt.where(Ticket.status == status)
-        count_stmt = count_stmt.where(Ticket.status == status)
-
-    total = db.scalar(count_stmt) or 0
-    stmt = stmt.order_by(Ticket.created_at.desc()).limit(limit).offset(offset)
-    items = list(db.scalars(stmt))
+    Returns: (total_count, items)
+    """
+    query = db.query(Ticket)
+    if status:
+        query = query.filter(Ticket.status == status)
+    
+    total = query.count()
+    items = query.order_by(Ticket.created_at.desc()).limit(limit).offset(offset).all()
     return total, items
 
 
-def update_ticket(
-    db: Session, ticket: Ticket, payload: TicketUpdate
-) -> Ticket:
-    data = payload.model_dump(exclude_unset=True)
-
-    for field, value in data.items():
-        setattr(ticket, field, value)
-
-    if "status" in data and data["status"] in _RESOLVED_STATUSES:
-        ticket.resolved_at = datetime.now(timezone.utc)
-    elif "status" in data and data["status"] not in _RESOLVED_STATUSES:
-        ticket.resolved_at = None
-
+def update_ticket(db: Session, ticket: Ticket, payload: TicketUpdate) -> Ticket:
+    """Update ticket fields (partial update)."""
+    update_data = payload.model_dump(exclude_unset=True)
+    for key, value in update_data.items():
+        setattr(ticket, key, value)
     db.commit()
     db.refresh(ticket)
     return ticket

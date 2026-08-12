@@ -1,48 +1,50 @@
 """
-Pydantic schemas (API boundary). Kept separate from ORM models
-(app.models) on purpose - the API contract and the DB schema are
-allowed to diverge as the project grows (e.g. hiding internal fields,
-adding computed fields for the eventual dashboard).
+Pydantic request/response schemas.
+
+Separate from ORM models to allow independent evolution
+and to validate/coerce incoming data.
 """
-import uuid
 from datetime import datetime
+from typing import Optional
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
-
-from app.models import TicketPriority, TicketStatus
+from pydantic import BaseModel, EmailStr, Field
 
 
 class TicketCreate(BaseModel):
-    title: str = Field(min_length=1, max_length=255)
-    description: str = Field(min_length=1)
+    """Incoming ticket creation request."""
     requester_email: EmailStr
-    priority: TicketPriority = TicketPriority.MEDIUM
+    title: str = Field(..., min_length=1, max_length=255)
+    description: str = Field(..., min_length=1)
+    priority: str = Field(default="medium", pattern="^(low|medium|high)$")
 
 
 class TicketUpdate(BaseModel):
-    """Partial update. All fields optional; only provided fields change."""
-
-    status: TicketStatus | None = None
-    priority: TicketPriority | None = None
-    category: str | None = None
+    """Partial ticket update."""
+    priority: Optional[str] = Field(None, pattern="^(low|medium|high)$")
+    status: Optional[str] = Field(None, pattern="^(open|in_progress|escalated|resolved)$")
+    category: Optional[str] = None
+    confidence_score: Optional[float] = None
 
 
 class TicketRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: uuid.UUID
+    """Ticket response model."""
+    id: UUID
+    requester_email: str
     title: str
     description: str
-    requester_email: str
-    status: TicketStatus
-    priority: TicketPriority
-    category: str | None
-    confidence_score: float | None
+    priority: str
+    status: str
+    category: Optional[str]
+    confidence_score: Optional[float]
     created_at: datetime
     updated_at: datetime
-    resolved_at: datetime | None
+
+    class Config:
+        from_attributes = True
 
 
 class TicketList(BaseModel):
+    """List response wrapper."""
     total: int
     items: list[TicketRead]

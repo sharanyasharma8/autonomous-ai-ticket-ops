@@ -9,7 +9,7 @@ README only describes functionality that currently exists.** Planned
 functionality is listed separately under [Roadmap](#roadmap) and is not
 implemented yet.
 
-## Current status: Phase 1 — Backend Foundation
+## Current status: Phase 1 backend + async intake + classification/routing (Phase 2 slice)
 
 Implemented so far:
 
@@ -18,13 +18,23 @@ Implemented so far:
 - CRUD API for tickets: create, list (with status filter + pagination),
   get by id, partial update
 - Pydantic v2 request/response schemas, separate from the ORM model
-- pytest test suite (14 tests) covering the API's happy paths, validation
-  errors, filtering, and status-transition side effects
-- Docker Compose setup for local Postgres + the API
+- Celery worker + Redis broker: ticket creation enqueues an intake task
+  (`process_new_ticket`) that moves a ticket from `open` to
+  `in_progress` off the request path, using its own DB session
+- A LangGraph classify → route pipeline (`app/agents/graph.py`), run by
+  a chained `classify_ticket` task: classifies the ticket, and escalates
+  it if confidence is below a configurable threshold
+- **Classification itself is a deterministic placeholder** (see
+  [Known limitations](#known-limitations)) — not the OpenAI-based
+  classifier from the project roadmap
+- pytest test suite (30 tests) covering the API, the async tasks (Celery
+  eager mode, no broker needed), the heuristic classifier, and the
+  LangGraph pipeline
+- Docker Compose setup for local Postgres + Redis + the API + a worker
 
-Not yet implemented (see [Roadmap](#roadmap)): async processing
-(Redis/Celery), AI classification, routing/decision logic, RAG retrieval,
-Slack approval workflow, cloud deployment, evaluation harness, load testing.
+Not yet implemented (see [Roadmap](#roadmap)): a real LLM-based
+classifier, RAG retrieval, evidence-based response drafting, Slack
+approval workflow, cloud deployment, evaluation harness, load testing.
 
 ## Tech stack (current)
 
@@ -32,6 +42,8 @@ Slack approval workflow, cloud deployment, evaluation harness, load testing.
 - FastAPI
 - SQLAlchemy 2.0
 - PostgreSQL 16
+- Redis 7 + Celery
+- LangGraph
 - Pydantic v2
 - pytest
 - Docker / Docker Compose
@@ -44,14 +56,23 @@ app/
   config.py        Pydantic-settings configuration
   database.py      SQLAlchemy engine/session setup
   models.py        Ticket ORM model, TicketStatus/TicketPriority enums
-  schemas.py        Pydantic request/response schemas
+  schemas.py       Pydantic request/response schemas
   crud.py          Data-access functions used by routes (and, later,
                    by Celery workers / LangGraph nodes)
+  celery_app.py    Celery application instance (broker/backend = Redis)
+  tasks.py         Celery tasks: process_new_ticket, classify_ticket
+  agents/
+    classifier.py  Classifier protocol + HeuristicClassifier (placeholder)
+    graph.py        LangGraph classify -> route pipeline
   routers/
-    tickets.py     Ticket CRUD endpoints
+    tickets.py     Ticket CRUD endpoints; enqueues process_new_ticket
 tests/
-  conftest.py      In-memory SQLite fixtures, TestClient with get_db override
+  conftest.py      In-memory SQLite fixtures, Celery eager mode,
+                   TestClient with get_db override
   test_tickets.py  API test suite
+  test_tasks.py    Async task test suite (including classify_ticket)
+  test_classifier.py  HeuristicClassifier test suite
+  test_graph.py    LangGraph pipeline test suite
 ```
 
 ## Running locally
@@ -87,6 +108,14 @@ DATABASE_URL=sqlite:///./dev.db uvicorn app.main:app --reload
 There is intentionally no `DELETE` endpoint — tickets are treated as audit
 records from Phase 1 onward, in anticipation of the Phase 4 audit log.
 
+## Running the worker (Docker Compose starts this automatically)
+
+```bash
+celery -A app.celery_app worker --loglevel=info
+```
+
+Requires `REDIS_URL` (and `DATABASE_URL`) to be set — see `.env.example`.
+
 ## Running tests
 
 ```bash
@@ -96,8 +125,9 @@ pip install -r requirements-dev.txt
 pytest -v
 ```
 
-Tests run against an in-memory SQLite database, not Postgres — see
-[Known limitations](#known-limitations).
+Tests run against an in-memory SQLite database, not Postgres, and Celery
+tasks run in eager mode (synchronously, in-process, no Redis required) —
+see [Known limitations](#known-limitations).
 
 ## Known limitations
 
@@ -111,13 +141,29 @@ Tests run against an in-memory SQLite database, not Postgres — see
   before it's needed.
 - **No authentication/authorization** on the API yet. Fine for local
   development; will need addressing before any real deployment.
-- **No async processing yet.** Ticket creation is fully synchronous —
-  Phase 1 deliberately stops before Redis/Celery.
+- **No retry/dead-letter handling for the async tasks yet.** If a
+  worker fails mid-task, the ticket simply stays in its last committed
+  state — there's no automatic reprocessing.
+- **Classification is a deterministic keyword-matching placeholder**
+  (`HeuristicClassifier`), not an LLM. It exists to make the
+  classify → route → escalate pipeline real and testable without an
+  API key or live network calls. It satisfies the same `Classifier`
+  interface a future `OpenAIClassifier` would, so swapping it in should
+  only require changing one line in `app/agents/graph.py`.
+- **The LangGraph pipeline is linear** (classify → route → end). There's
+  no branch to a retrieval/resolution node because that agent doesn't
+  exist yet (Phase 3).
+- **Celery eager-mode tests share a single in-memory SQLite connection**
+  (via `StaticPool`) across the API's session and each task's own
+  session. This is correct for sequential, single-threaded test
+  execution but is a SQLite testing artifact, not how Postgres sessions
+  will behave in production.
 
 ## Roadmap
 
-- **Phase 2 — AI Classification & Routing:** LangGraph orchestration,
-  classification agent, confidence scoring, routing/decision logic.
+- **Phase 2 (remaining) — real classification:** replace
+  `HeuristicClassifier` with an OpenAI-based classifier satisfying the
+  same interface; requires an API key and network access to test.
 - **Phase 3 — RAG Resolution:** Qdrant knowledge base, retrieval agent,
   evidence-grounded response drafting.
 - **Phase 4 — Human Approval + Cloud:** Slack approval workflow, audit
