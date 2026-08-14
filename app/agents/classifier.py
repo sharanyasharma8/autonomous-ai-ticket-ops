@@ -28,6 +28,12 @@ class Classifier(Protocol):
         ...
 
 
+# Shared across classifier implementations (heuristic and LLM-based) so
+# routing logic and category validation stay consistent regardless of
+# which Classifier is active.
+VALID_CATEGORIES = frozenset({"billing", "technical", "account", "general"})
+
+
 class HeuristicClassifier:
     """
     Deterministic keyword-based placeholder classifier.
@@ -42,7 +48,7 @@ class HeuristicClassifier:
         "technical": ["error", "bug", "crash", "500", "login", "not working", "broken"],
         "account": ["password", "account", "locked out", "email address", "username"],
     }
-    _FALLBACK_CATEGORY = "general"
+    _FALLBACK_CATEGORY = "general"  # must be in VALID_CATEGORIES
     _BASE_CONFIDENCE = 0.3
     _MAX_CONFIDENCE = 0.95
 

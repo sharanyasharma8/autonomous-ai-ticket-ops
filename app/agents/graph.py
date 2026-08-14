@@ -12,7 +12,7 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from app.agents.classifier import Classifier, HeuristicClassifier
-from app.config import get_settings
+from app.config import Settings, get_settings
 
 settings = get_settings()
 
@@ -44,13 +44,25 @@ def route_node(state: TicketState) -> TicketState:
     return {**state, "decision": decision}
 
 
+def default_classifier(settings_override: Settings | None = None) -> Classifier:
+    """Real classifier if an API key is configured, heuristic placeholder
+    otherwise. Accepts an explicit settings override for testing without
+    depending on environment variables."""
+    s = settings_override or settings
+    if s.openai_api_key:
+        from app.agents.openai_classifier import OpenAIClassifier
+
+        return OpenAIClassifier(api_key=s.openai_api_key, model=s.openai_model)
+    return HeuristicClassifier()
+
+
 def build_graph(classifier: Classifier | None = None):
     """Build and compile the ticket-processing graph.
 
-    Accepts an injected classifier (for tests / future swap to a real
-    LLM-based classifier); defaults to the heuristic placeholder.
+    Accepts an injected classifier (for tests / explicit override);
+    defaults to `default_classifier()`.
     """
-    classifier = classifier or HeuristicClassifier()
+    classifier = classifier or default_classifier()
 
     graph = StateGraph(TicketState)
     graph.add_node("classify", make_classify_node(classifier))
@@ -62,6 +74,7 @@ def build_graph(classifier: Classifier | None = None):
     return graph.compile()
 
 
-# Module-level compiled graph using the default (heuristic) classifier -
-# what app/tasks.py actually runs against in the worker process.
+# Module-level compiled graph using default_classifier() - what
+# app/tasks.py actually runs against in the worker process. Falls back
+# to HeuristicClassifier automatically if OPENAI_API_KEY isn't set.
 ticket_graph = build_graph()

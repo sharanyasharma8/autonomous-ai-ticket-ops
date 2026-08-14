@@ -26,6 +26,12 @@ class Settings(BaseSettings):
     # instead of continuing (no auto-resolve path exists yet - Phase 3).
     classification_confidence_threshold: float = 0.6
 
+    # If unset, the classify_ticket task falls back to the deterministic
+    # HeuristicClassifier automatically - see app/agents/graph.py. This
+    # keeps the project runnable/testable with zero external setup.
+    openai_api_key: str | None = None
+    openai_model: str = "gpt-4.1-mini"
+
     api_v1_prefix: str = "/api/v1"
 
 

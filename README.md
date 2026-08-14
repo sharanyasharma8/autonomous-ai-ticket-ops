@@ -9,7 +9,7 @@ README only describes functionality that currently exists.** Planned
 functionality is listed separately under [Roadmap](#roadmap) and is not
 implemented yet.
 
-## Current status: Phase 1 backend + async intake + classification/routing (Phase 2 slice)
+## Current status: Phase 1 backend + async intake + classification/routing (Phase 2)
 
 Implemented so far:
 
@@ -24,17 +24,22 @@ Implemented so far:
 - A LangGraph classify → route pipeline (`app/agents/graph.py`), run by
   a chained `classify_ticket` task: classifies the ticket, and escalates
   it if confidence is below a configurable threshold
-- **Classification itself is a deterministic placeholder** (see
-  [Known limitations](#known-limitations)) — not the OpenAI-based
-  classifier from the project roadmap
-- pytest test suite (30 tests) covering the API, the async tasks (Celery
-  eager mode, no broker needed), the heuristic classifier, and the
-  LangGraph pipeline
+- **Two classifier implementations behind one interface:**
+  `HeuristicClassifier` (deterministic keyword matching, no external
+  dependency) and `OpenAIClassifier` (real LLM classification). The
+  pipeline uses whichever is configured — `OpenAIClassifier`
+  automatically if `OPENAI_API_KEY` is set, `HeuristicClassifier`
+  otherwise. See [Known limitations](#known-limitations) for what is and
+  isn't verified about the OpenAI path.
+- pytest test suite (41 tests) covering the API, the async tasks (Celery
+  eager mode, no broker needed), both classifiers (the OpenAI one tested
+  via an injected fake client — no network/API key needed to test it),
+  the classifier-selection logic, and the LangGraph pipeline
 - Docker Compose setup for local Postgres + Redis + the API + a worker
 
-Not yet implemented (see [Roadmap](#roadmap)): a real LLM-based
-classifier, RAG retrieval, evidence-based response drafting, Slack
-approval workflow, cloud deployment, evaluation harness, load testing.
+Not yet implemented (see [Roadmap](#roadmap)): RAG retrieval,
+evidence-based response drafting, Slack approval workflow, cloud
+deployment, evaluation harness, load testing.
 
 ## Tech stack (current)
 
@@ -44,6 +49,7 @@ approval workflow, cloud deployment, evaluation harness, load testing.
 - PostgreSQL 16
 - Redis 7 + Celery
 - LangGraph
+- OpenAI API (optional — falls back to a heuristic classifier if unset)
 - Pydantic v2
 - pytest
 - Docker / Docker Compose
@@ -62,8 +68,9 @@ app/
   celery_app.py    Celery application instance (broker/backend = Redis)
   tasks.py         Celery tasks: process_new_ticket, classify_ticket
   agents/
-    classifier.py  Classifier protocol + HeuristicClassifier (placeholder)
-    graph.py        LangGraph classify -> route pipeline
+    classifier.py  Classifier protocol, VALID_CATEGORIES, HeuristicClassifier
+    openai_classifier.py  OpenAIClassifier (real LLM classification)
+    graph.py       LangGraph classify -> route pipeline, default_classifier()
   routers/
     tickets.py     Ticket CRUD endpoints; enqueues process_new_ticket
 tests/
@@ -72,6 +79,8 @@ tests/
   test_tickets.py  API test suite
   test_tasks.py    Async task test suite (including classify_ticket)
   test_classifier.py  HeuristicClassifier test suite
+  test_openai_classifier.py  OpenAIClassifier test suite (fake client)
+  test_classifier_selection.py  default_classifier() factory test suite
   test_graph.py    LangGraph pipeline test suite
 ```
 
@@ -141,15 +150,16 @@ see [Known limitations](#known-limitations).
   before it's needed.
 - **No authentication/authorization** on the API yet. Fine for local
   development; will need addressing before any real deployment.
+- **`OpenAIClassifier`'s network path is unverified.** Its prompt
+  construction, response parsing, category validation, and
+  failure-handling are unit tested against an injected fake client
+  (`tests/test_openai_classifier.py`) — but no test here makes a real
+  call to OpenAI's API. Set `OPENAI_API_KEY` and manually verify a
+  ticket actually gets classified sensibly before relying on this in
+  anything real.
 - **No retry/dead-letter handling for the async tasks yet.** If a
   worker fails mid-task, the ticket simply stays in its last committed
   state — there's no automatic reprocessing.
-- **Classification is a deterministic keyword-matching placeholder**
-  (`HeuristicClassifier`), not an LLM. It exists to make the
-  classify → route → escalate pipeline real and testable without an
-  API key or live network calls. It satisfies the same `Classifier`
-  interface a future `OpenAIClassifier` would, so swapping it in should
-  only require changing one line in `app/agents/graph.py`.
 - **The LangGraph pipeline is linear** (classify → route → end). There's
   no branch to a retrieval/resolution node because that agent doesn't
   exist yet (Phase 3).
@@ -161,9 +171,6 @@ see [Known limitations](#known-limitations).
 
 ## Roadmap
 
-- **Phase 2 (remaining) — real classification:** replace
-  `HeuristicClassifier` with an OpenAI-based classifier satisfying the
-  same interface; requires an API key and network access to test.
 - **Phase 3 — RAG Resolution:** Qdrant knowledge base, retrieval agent,
   evidence-grounded response drafting.
 - **Phase 4 — Human Approval + Cloud:** Slack approval workflow, audit
