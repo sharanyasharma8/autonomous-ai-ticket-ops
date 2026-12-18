@@ -6,7 +6,7 @@ generation with human-in-the-loop approval for low-confidence decisions.
 
 This repository is built incrementally and documented honestly: this
 README only describes functionality that currently exists. Planned
-functionality is listed separately under Roadmap (Link: #roadmap) and is not
+functionality is listed separately under Roadmap (Link: https://github.com/sharanyasharma8/autonomous-ai-ticket-ops/blob/main/README.md#roadmap) and is not
 implemented yet.
 
 ## Current status: Phase 1 backend + async intake + classification/routing (Phase 2)
@@ -29,7 +29,7 @@ Implemented so far:
   dependency) and `OpenAIClassifier` (real LLM classification). The
   pipeline uses whichever is configured — `OpenAIClassifier`
   automatically if `OPENAI_API_KEY` is set, `HeuristicClassifier`
-  otherwise. See Known limitations (Link: #known-limitations) for what is and
+  otherwise. See Known limitations (Link: https://github.com/sharanyasharma8/autonomous-ai-ticket-ops/blob/main/README.md#known-limitations) for what is and
   isn't verified about the OpenAI path.
 - pytest test suite (41 tests) covering the API, the async tasks (Celery
   eager mode, no broker needed), both classifiers (the OpenAI one tested
@@ -37,7 +37,7 @@ Implemented so far:
   the classifier-selection logic, and the LangGraph pipeline
 - Docker Compose setup for local Postgres + Redis + the API + a worker
 
-Not yet implemented (see Roadmap (Link: #roadmap)): RAG retrieval,
+Not yet implemented (see Roadmap (Link: https://github.com/sharanyasharma8/autonomous-ai-ticket-ops/blob/main/README.md#roadmap)): RAG retrieval,
 evidence-based response drafting, Slack approval workflow, cloud
 deployment, evaluation harness, load testing.
 
@@ -136,7 +136,7 @@ pytest -v
 
 Tests run against an in-memory SQLite database, not Postgres, and Celery
 tasks run in eager mode (synchronously, in-process, no Redis required) —
-see Known limitations (Link: #known-limitations).
+see Known limitations (Link: https://github.com/sharanyasharma8/autonomous-ai-ticket-ops/blob/main/README.md#known-limitations).
 
 ## Known limitations
 
