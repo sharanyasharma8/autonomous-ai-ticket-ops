@@ -4,9 +4,9 @@ A backend system that ingests support/operations tickets and, eventually,
 autonomously classifies, routes, and resolves them using retrieval-augmented
 generation with human-in-the-loop approval for low-confidence decisions.
 
-This repository is built incrementally and documented honestly: **this
-README only describes functionality that currently exists.** Planned
-functionality is listed separately under [Roadmap](#roadmap) and is not
+This repository is built incrementally and documented honestly: this
+README only describes functionality that currently exists. Planned
+functionality is listed separately under Roadmap (Link: #roadmap) and is not
 implemented yet.
 
 ## Current status: Phase 1 backend + async intake + classification/routing (Phase 2)
@@ -24,12 +24,12 @@ Implemented so far:
 - A LangGraph classify → route pipeline (`app/agents/graph.py`), run by
   a chained `classify_ticket` task: classifies the ticket, and escalates
   it if confidence is below a configurable threshold
-- **Two classifier implementations behind one interface:**
+- Two classifier implementations behind one interface:
   `HeuristicClassifier` (deterministic keyword matching, no external
   dependency) and `OpenAIClassifier` (real LLM classification). The
   pipeline uses whichever is configured — `OpenAIClassifier`
   automatically if `OPENAI_API_KEY` is set, `HeuristicClassifier`
-  otherwise. See [Known limitations](#known-limitations) for what is and
+  otherwise. See Known limitations (Link: #known-limitations) for what is and
   isn't verified about the OpenAI path.
 - pytest test suite (41 tests) covering the API, the async tasks (Celery
   eager mode, no broker needed), both classifiers (the OpenAI one tested
@@ -37,7 +37,7 @@ Implemented so far:
   the classifier-selection logic, and the LangGraph pipeline
 - Docker Compose setup for local Postgres + Redis + the API + a worker
 
-Not yet implemented (see [Roadmap](#roadmap)): RAG retrieval,
+Not yet implemented (see Roadmap (Link: #roadmap)): RAG retrieval,
 evidence-based response drafting, Slack approval workflow, cloud
 deployment, evaluation harness, load testing.
 
@@ -136,34 +136,34 @@ pytest -v
 
 Tests run against an in-memory SQLite database, not Postgres, and Celery
 tasks run in eager mode (synchronously, in-process, no Redis required) —
-see [Known limitations](#known-limitations).
+see Known limitations (Link: #known-limitations).
 
 ## Known limitations
 
-- **Tests run against SQLite, not Postgres.** This is fast and
+- Tests run against SQLite, not Postgres. This is fast and
   dependency-free but doesn't exercise Postgres-specific behavior. A
   Postgres-backed integration test (e.g. via `docker compose` in CI) is a
   good candidate for a later polish pass.
-- **No database migrations yet.** Tables are created directly via
+- No database migrations yet. Tables are created directly via
   `Base.metadata.create_all()`. Alembic should be introduced once the
   schema starts changing across phases (Phase 2 onward), rather than
   before it's needed.
-- **No authentication/authorization** on the API yet. Fine for local
+- No authentication/authorization on the API yet. Fine for local
   development; will need addressing before any real deployment.
-- **`OpenAIClassifier`'s network path is unverified.** Its prompt
+- `OpenAIClassifier`'s network path is unverified. Its prompt
   construction, response parsing, category validation, and
   failure-handling are unit tested against an injected fake client
   (`tests/test_openai_classifier.py`) — but no test here makes a real
   call to OpenAI's API. Set `OPENAI_API_KEY` and manually verify a
   ticket actually gets classified sensibly before relying on this in
   anything real.
-- **No retry/dead-letter handling for the async tasks yet.** If a
+- No retry/dead-letter handling for the async tasks yet. If a
   worker fails mid-task, the ticket simply stays in its last committed
   state — there's no automatic reprocessing.
-- **The LangGraph pipeline is linear** (classify → route → end). There's
+- The LangGraph pipeline is linear (classify → route → end). There's
   no branch to a retrieval/resolution node because that agent doesn't
   exist yet (Phase 3).
-- **Celery eager-mode tests share a single in-memory SQLite connection**
+- Celery eager-mode tests share a single in-memory SQLite connection
   (via `StaticPool`) across the API's session and each task's own
   session. This is correct for sequential, single-threaded test
   execution but is a SQLite testing artifact, not how Postgres sessions
@@ -171,13 +171,13 @@ see [Known limitations](#known-limitations).
 
 ## Roadmap
 
-- **Phase 3 — RAG Resolution:** Qdrant knowledge base, retrieval agent,
+- Phase 3 — RAG Resolution: Qdrant knowledge base, retrieval agent,
   evidence-grounded response drafting.
-- **Phase 4 — Human Approval + Cloud:** Slack approval workflow, audit
+- Phase 4 — Human Approval + Cloud: Slack approval workflow, audit
   trail, AWS ECS deployment, CloudWatch observability.
-- **Phase 5 — Evaluation + Load Testing:** classifier precision/recall/F1,
+- Phase 5 — Evaluation + Load Testing: classifier precision/recall/F1,
   RAG retrieval quality, Locust-based throughput/latency measurement.
-- **Phase 6 — Production Polish:** CI/CD, architecture diagrams, expanded
+- Phase 6 — Production Polish: CI/CD, architecture diagrams, expanded
   error handling and documentation.
 
 All performance/quality numbers referenced in this project (throughput,
