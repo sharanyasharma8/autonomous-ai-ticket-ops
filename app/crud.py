@@ -29,8 +29,13 @@ def create_ticket(db: Session, payload: TicketCreate) -> Ticket:
 
 
 def get_ticket(db: Session, ticket_id: uuid.UUID) -> Optional[Ticket]:
-    """Fetch a ticket by ID."""
-    return db.get(Ticket, ticket_id)
+    """Fetch the latest committed ticket state, including background-worker updates."""
+    return (
+        db.query(Ticket)
+        .filter(Ticket.id == ticket_id)
+        .populate_existing()
+        .one_or_none()
+    )
 
 
 def list_tickets(

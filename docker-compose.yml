@@ -28,8 +28,10 @@ services:
   api:
     build: .
     environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
       DATABASE_URL: postgresql+psycopg2://ticketops:ticketops@postgres:5432/ticketops
       REDIS_URL: redis://redis:6379/0
+      APPROVAL_API_TOKEN: ${APPROVAL_API_TOKEN:-}
     ports:
       - "8000:8000"
     depends_on:
@@ -42,12 +44,40 @@ services:
     build: .
     command: celery -A app.celery_app worker --loglevel=info
     environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
       DATABASE_URL: postgresql+psycopg2://ticketops:ticketops@postgres:5432/ticketops
       REDIS_URL: redis://redis:6379/0
+      MCP_SERVER_URL: ${MCP_SERVER_URL:-}
+      MCP_RESOURCE_SERVER_URL: ${MCP_RESOURCE_SERVER_URL:-}
+      MCP_CLIENT_OAUTH_ISSUER: ${MCP_CLIENT_OAUTH_ISSUER:-}
+      MCP_CLIENT_ID: ${MCP_CLIENT_ID:-}
+      MCP_CLIENT_SECRET: ${MCP_CLIENT_SECRET:-}
+      MCP_CLIENT_SCOPES: ${MCP_CLIENT_SCOPES:-mcp:connect tickets:read knowledge:read cases:create diagnostics:run}
+      MCP_ALLOW_INSECURE_HTTP: ${MCP_ALLOW_INSECURE_HTTP:-false}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+
+  mcp:
+    profiles: ["mcp"]
+    build: .
+    command: uvicorn app.mcp.asgi:app --host 0.0.0.0 --port 8001
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: postgresql+psycopg2://ticketops:ticketops@postgres:5432/ticketops
+      MCP_AUTH_ISSUER_URL: ${MCP_AUTH_ISSUER_URL:-}
+      MCP_AUTH_JWKS_URL: ${MCP_AUTH_JWKS_URL:-}
+      MCP_RESOURCE_SERVER_URL: ${MCP_RESOURCE_SERVER_URL:-}
+      MCP_JWT_ALGORITHMS: ${MCP_JWT_ALGORITHMS:-RS256}
+      MCP_JWKS_TIMEOUT_SECONDS: ${MCP_JWKS_TIMEOUT_SECONDS:-5}
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-mcp:8001,localhost:8001,127.0.0.1:8001}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-http://localhost:8001,http://127.0.0.1:8001}
+    ports:
+      - "8001:8001"
+    depends_on:
+      postgres:
         condition: service_healthy
 
 volumes:
