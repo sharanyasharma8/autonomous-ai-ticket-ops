@@ -10,7 +10,7 @@ The MCP server is a separate service from the ticket API. It exposes typed ticke
 - Celery + Redis for asynchronous intake and graph execution.
 - Heuristic and OpenAI-backed classifiers behind one interface.
 - Conditional LangGraph routing for low-confidence review, retrieval outcomes, and billing, technical, account, and general resolution paths.
-- A deterministic local knowledge retriever with evidence IDs and source references.
+- A deterministic local knowledge retriever for offline development, plus a LangGraph `MCPKnowledgeRetriever` adapter that discovers and invokes `search_knowledge_base` through MCP when the remote MCP server is configured.
 - Persistent graph checkpoints using SQLite locally and PostgreSQL for configured deployments.
 - Human approval interrupts before retrieval for low-confidence tickets and before each write/diagnostic tool action. Decisions are bound to one-time nonces and a hash of the exact proposed tool name and arguments, then stored in the database.
 - A standalone MCP server using the official Python SDK and Streamable HTTP.
@@ -51,7 +51,7 @@ flowchart TD
     E --> Z
 ```
 
-The local development graph uses the simulated executor. When MCP_SERVER_URL is configured, the same LangGraph tool nodes use the remote MCP client. The graph does not bypass MCP by calling server functions directly.
+The local development graph uses the local retriever and simulated executor. When MCP_SERVER_URL is configured, the LangGraph retrieval node calls `search_knowledge_base` through the MCP client and the approved execution nodes call the remote write/diagnostic tools. The graph does not bypass MCP by calling server functions directly.
 
 ## MCP server and client
 

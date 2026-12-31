@@ -13,7 +13,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from app.config import Settings, get_settings
 from app.mcp.auth import JwksAccessTokenVerifier
-from app.mcp.client import MCPToolExecutionError, MCPToolExecutor
+from app.mcp.client import MCPKnowledgeRetriever, MCPToolExecutionError, MCPToolExecutor
 from app.mcp.server import build_mcp_server
 from app.models import (
     SupportCase,
@@ -425,3 +425,22 @@ def test_approved_read_only_diagnostics_returns_checks_and_idempotent_replay(db_
     }
     assert replay["data"]["idempotent_replay"] is True
     assert db_session.query(TicketToolAction).filter_by(approval_id=approval.id).count() == 1
+
+
+def test_langgraph_knowledge_retriever_consumes_the_mcp_search_tool():
+    executor = MCPToolExecutor(
+        settings=Settings(environment="test"),
+        client_target=make_server(),
+    )
+    retriever = MCPKnowledgeRetriever(executor)
+
+    documents = retriever.search(
+        query="invoice duplicate payment refund",
+        category="billing",
+        limit=3,
+    )
+
+    assert documents
+    assert documents[0].category == "billing"
+    assert documents[0].id == "billing-duplicate-charge"
+    assert documents[0].source.startswith("knowledge-base/")

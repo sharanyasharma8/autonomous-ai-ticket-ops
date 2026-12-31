@@ -32,6 +32,12 @@ class MatchingRetriever:
         ]
 
 
+
+class FailingRetriever:
+    def search(self, query: str, category: str, limit: int = 3):
+        raise RuntimeError("MCP server timed out")
+
+
 class EmptyRetriever:
     def search(self, query: str, category: str, limit: int = 3):
         return []
@@ -222,3 +228,16 @@ def test_sqlite_checkpoint_resumes_after_graph_is_rebuilt(tmp_path):
 
     assert completed["decision"] == "resolved"
     assert completed["tool_result"]["status"] == "simulated"
+
+
+def test_retrieval_failure_escalates_without_running_any_write_tool():
+    executor = RecordingExecutor()
+    graph = make_graph(retriever=FailingRetriever(), executor=executor)
+    result, _ = invoke(graph)
+
+    assert result["decision"] == "escalate"
+    assert result["retrieval_error_code"] == "KNOWLEDGE_RETRIEVAL_FAILED"
+    assert result["escalation_reason"] == (
+        "Knowledge retrieval failed. The ticket requires manual handling."
+    )
+    assert executor.calls == []

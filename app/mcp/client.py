@@ -8,6 +8,7 @@ import jsonschema
 from mcp import Client, ConnectionClosedError, MCPError, RequestTimeoutError
 from mcp.client.oauth import ClientCredentialsAuth, OAuthError
 
+from app.agents.retrieval import KnowledgeDocument
 from app.agents.tools import SUPPORTED_TOOLS
 from app.config import Settings, get_settings
 
@@ -260,6 +261,46 @@ class MCPToolExecutor:
         raise RuntimeError(
             "MCPToolExecutor.execute() is synchronous and cannot run inside an active event loop."
         )
+
+
+
+class MCPKnowledgeRetriever:
+    """KnowledgeRetriever adapter that fetches evidence through MCP tools/call."""
+
+    def __init__(self, executor: MCPToolExecutor):
+        self.executor = executor
+
+    def search(
+        self, query: str, category: str, limit: int = 3
+    ) -> list[KnowledgeDocument]:
+        result = self.executor.call_read_tool(
+            "search_knowledge_base",
+            {"query": query, "category": category, "limit": limit},
+        )
+        documents = result.get("data", {}).get("documents", [])
+        if not isinstance(documents, list):
+            raise MCPToolExecutionError(
+                "MCP_INVALID_KNOWLEDGE_OUTPUT",
+                "The MCP knowledge tool did not return a document list.",
+            )
+
+        parsed: list[KnowledgeDocument] = []
+        for document in documents:
+            if not isinstance(document, dict):
+                raise MCPToolExecutionError(
+                    "MCP_INVALID_KNOWLEDGE_OUTPUT",
+                    "The MCP knowledge tool returned a malformed document.",
+                )
+            parsed.append(
+                KnowledgeDocument(
+                    id=str(document["document_id"]),
+                    category=str(document["category"]),
+                    title=str(document["title"]),
+                    content=str(document["content"]),
+                    source=str(document["source"]),
+                )
+            )
+        return parsed
 
 
 def default_mcp_tool_executor(settings: Settings | None = None):

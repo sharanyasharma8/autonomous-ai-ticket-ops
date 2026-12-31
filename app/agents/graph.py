@@ -27,6 +27,7 @@ class TicketState(TypedDict, total=False):
     category: str
     confidence: float
     decision: str
+    retrieval_error_code: str | None
     approval_stage: str | None
     approval_nonce: str | None
     approval_id: str | None
@@ -117,11 +118,21 @@ def _confidence_review_node(state: TicketState) -> dict[str, Any]:
 def make_retrieval_node(retriever: KnowledgeRetriever):
     def retrieve_node(state: TicketState) -> dict[str, Any]:
         query = f"{state['title']} {state['description']}"
-        documents = retriever.search(
-            query=query,
-            category=state.get("category", "general"),
-            limit=3,
-        )
+        try:
+            documents = retriever.search(
+                query=query,
+                category=state.get("category", "general"),
+                limit=3,
+            )
+        except Exception as exc:
+            return {
+                "retrieved_documents": [],
+                "evidence_found": False,
+                "retrieval_error_code": getattr(exc, "code", "KNOWLEDGE_RETRIEVAL_FAILED"),
+                "escalation_reason": (
+                    "Knowledge retrieval failed. The ticket requires manual handling."
+                ),
+            }
         retrieved = [
             {
                 "id": document.id,
@@ -290,13 +301,20 @@ def build_graph(
     """Build the workflow with injectable dependencies and a persistent checkpointer."""
     active_settings = settings_override or get_settings()
     active_classifier = classifier or default_classifier(active_settings)
-    active_retriever = retriever or InMemoryKnowledgeRetriever()
-    if tool_executor is None:
+
+    if tool_executor is not None:
+        active_executor = tool_executor
+        active_retriever = retriever or InMemoryKnowledgeRetriever()
+    elif active_settings.mcp_server_url and active_settings.mcp_server_url.strip():
+        from app.mcp.client import MCPKnowledgeRetriever, MCPToolExecutor
+
+        active_executor = MCPToolExecutor(active_settings)
+        active_retriever = retriever or MCPKnowledgeRetriever(active_executor)
+    else:
         from app.mcp.client import default_mcp_tool_executor
 
         active_executor = default_mcp_tool_executor(active_settings)
-    else:
-        active_executor = tool_executor
+        active_retriever = retriever or InMemoryKnowledgeRetriever()
 
     graph = StateGraph(TicketState)
     graph.add_node(
