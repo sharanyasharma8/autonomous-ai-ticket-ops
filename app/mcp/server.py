@@ -5,7 +5,7 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Literal
 
 from mcp.server import MCPServer
@@ -181,7 +181,7 @@ def _persist_action(
         status="succeeded",
         result=result,
     )
-    approval.consumed_at = datetime.utcnow()
+    approval.consumed_at = datetime.now(timezone.utc).replace(tzinfo=None)
     db.add(action)
     db.commit()
     db.refresh(action)

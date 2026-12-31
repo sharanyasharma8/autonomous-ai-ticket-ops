@@ -104,75 +104,96 @@ class MCPToolExecutor:
         tool_name: str,
         arguments: dict[str, object],
     ) -> dict[str, object]:
+        """Invoke one tool and raise application errors only after session cleanup."""
+        failure: MCPToolExecutionError | None = None
+        payload: dict[str, object] | None = None
+
         async with self._new_client() as client:
             tools = (await client.list_tools()).tools
             tool = next((item for item in tools if item.name == tool_name), None)
+
             if tool is None:
-                raise MCPToolExecutionError(
+                failure = MCPToolExecutionError(
                     "MCP_TOOL_NOT_FOUND",
                     f"The MCP server does not advertise the requested tool: {tool_name}.",
                 )
-            if tool_name not in MCP_TOOL_ALLOWLIST:
-                raise MCPToolExecutionError(
+            elif tool_name not in MCP_TOOL_ALLOWLIST:
+                failure = MCPToolExecutionError(
                     "MCP_TOOL_NOT_ALLOWED",
                     "The requested tool is not in the Ticket Ops MCP allowlist.",
                 )
-
-            try:
-                jsonschema.validate(instance=arguments, schema=tool.input_schema)
-            except jsonschema.ValidationError as exc:
-                raise MCPToolExecutionError(
-                    "MCP_INVALID_ARGUMENTS",
-                    "Tool arguments do not match the schema advertised by the MCP server.",
-                ) from exc
-
-            result = await client.call_tool(tool_name, arguments)
-            if result.is_error:
-                message = "The MCP server returned an error for the tool invocation."
-                for item in result.content:
-                    text_value = getattr(item, "text", None)
-                    if isinstance(text_value, str) and text_value:
-                        message = text_value[:500]
-                        break
-                raise MCPToolExecutionError("MCP_TOOL_ERROR", message)
-
-            payload = result.structured_content
-            if not isinstance(payload, dict):
-                raise MCPToolExecutionError(
-                    "MCP_INVALID_OUTPUT",
-                    "The MCP server did not return the structured output required by its contract.",
-                )
-
-            if tool.output_schema:
+            else:
                 try:
-                    jsonschema.validate(instance=payload, schema=tool.output_schema)
-                except jsonschema.ValidationError as exc:
-                    raise MCPToolExecutionError(
-                        "MCP_INVALID_OUTPUT",
-                        "The MCP server response did not match its advertised output schema.",
-                    ) from exc
+                    jsonschema.validate(instance=arguments, schema=tool.input_schema)
+                except jsonschema.ValidationError:
+                    failure = MCPToolExecutionError(
+                        "MCP_INVALID_ARGUMENTS",
+                        "Tool arguments do not match the schema advertised by the MCP server.",
+                    )
 
-            if payload.get("success") is not True:
-                error = payload.get("error")
-                error = error if isinstance(error, dict) else {}
-                raise MCPToolExecutionError(
-                    str(error.get("code") or "MCP_OPERATION_REJECTED"),
-                    str(error.get("message") or "The MCP server rejected the operation."),
-                    bool(error.get("retryable", False)),
-                )
+                if failure is None:
+                    result = await client.call_tool(tool_name, arguments)
+                    if result.is_error:
+                        message = "The MCP server returned an error for the tool invocation."
+                        for item in result.content:
+                            text_value = getattr(item, "text", None)
+                            if isinstance(text_value, str) and text_value:
+                                message = text_value[:500]
+                                break
+                        failure = MCPToolExecutionError("MCP_TOOL_ERROR", message)
+                    else:
+                        structured = result.structured_content
+                        if not isinstance(structured, dict):
+                            failure = MCPToolExecutionError(
+                                "MCP_INVALID_OUTPUT",
+                                "The MCP server did not return the structured output required by its contract.",
+                            )
+                        else:
+                            if tool.output_schema:
+                                try:
+                                    jsonschema.validate(
+                                        instance=structured,
+                                        schema=tool.output_schema,
+                                    )
+                                except jsonschema.ValidationError:
+                                    failure = MCPToolExecutionError(
+                                        "MCP_INVALID_OUTPUT",
+                                        "The MCP server response did not match its advertised output schema.",
+                                    )
+                            if failure is None:
+                                payload = structured
 
-            data = {
-                key: value
-                for key, value in payload.items()
-                if key not in {"success", "error"}
-            }
-            return {
-                "tool_name": tool_name,
-                "status": "completed",
-                "execution_mode": "mcp",
-                "external_side_effects": tool_name == "create_support_case",
-                "data": data,
-            }
+        # Raising inside the SDK's AnyIO task group wraps the application exception
+        # in an ExceptionGroup. Raise only after the Client context has closed.
+        if failure is not None:
+            raise failure
+        if payload is None:
+            raise MCPToolExecutionError(
+                "MCP_INVALID_OUTPUT",
+                "The MCP server returned no structured payload.",
+            )
+
+        if payload.get("success") is not True:
+            error = payload.get("error")
+            error = error if isinstance(error, dict) else {}
+            raise MCPToolExecutionError(
+                str(error.get("code") or "MCP_OPERATION_REJECTED"),
+                str(error.get("message") or "The MCP server rejected the operation."),
+                bool(error.get("retryable", False)),
+            )
+
+        data = {
+            key: value
+            for key, value in payload.items()
+            if key not in {"success", "error"}
+        }
+        return {
+            "tool_name": tool_name,
+            "status": "completed",
+            "execution_mode": "mcp",
+            "external_side_effects": tool_name == "create_support_case",
+            "data": data,
+        }
 
     async def _invoke_with_retry(
         self,
