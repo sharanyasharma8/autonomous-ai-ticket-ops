@@ -2,8 +2,8 @@
 SQLAlchemy ORM models.
 
 Ticket is the core entity - created in OPEN state by the API,
-moves to IN_PROGRESS when intake task runs, then escalated or
-resolved by downstream processing (Phase 3+).
+moves to IN_PROGRESS during processing, may pause for human approval,
+and reaches RESOLVED only after an approved graph action completes.
 """
 import uuid
 from datetime import datetime
@@ -38,7 +38,7 @@ class Ticket(Base):
     - OPEN: created by API, waiting for async intake task
     - IN_PROGRESS: intake task moved it here, classification running
     - ESCALATED: classified but confidence below threshold
-    - RESOLVED: resolution task completed (Phase 3+)
+    - RESOLVED: an approved graph action completed
     """
     __tablename__ = "tickets"
 

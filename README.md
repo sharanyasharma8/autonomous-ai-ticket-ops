@@ -1,185 +1,160 @@
 # Autonomous AI Ticket Operations Platform
 
-A backend system that ingests support/operations tickets and, eventually,
-autonomously classifies, routes, and resolves them using retrieval-augmented
-generation with human-in-the-loop approval for low-confidence decisions.
+A checkpointed ticket-processing backend built with FastAPI, Celery, and LangGraph. It classifies support tickets, retrieves supporting guidance, routes tickets to category-specific resolution paths, pauses for human approval, and resumes from saved graph state.
 
-This repository is built incrementally and documented honestly: this
-README only describes functionality that currently exists. Planned
-functionality is listed separately under Roadmap (Link: https://github.com/sharanyasharma8/autonomous-ai-ticket-ops/blob/main/README.md#roadmap) and is not
-implemented yet.
+The default knowledge base is local and deterministic. Tool execution is intentionally simulated: the project does not issue refunds, reset credentials, change production services, or call external operations systems.
 
-## Current status: Phase 1 backend + async intake + classification/routing (Phase 2)
+## Current implementation
 
-Implemented so far:
+- FastAPI ticket intake and CRUD endpoints backed by PostgreSQL and SQLAlchemy.
+- Celery + Redis for asynchronous intake and graph execution.
+- Heuristic and OpenAI-backed classifier implementations behind one interface.
+- Conditional graph routing for low-confidence review and category-specific resolution.
+- A local retrieval layer with evidence IDs, titles, content, and source references.
+- Separate billing, technical, account, and general resolution nodes.
+- A human-approval interrupt before tool execution, with an additional review interrupt for low-confidence classification.
+- Four allowlisted tool-execution nodes. The default executor returns simulated receipts and has no external side effects.
+- Checkpoint persistence and resumability. PostgreSQL deployments use LangGraph's PostgreSQL checkpointer; local SQLite runs use a separate SQLite checkpoint file.
+- A token-protected REST endpoint for submitting a human approval or rejection and resuming the paused graph.
+- Pytest coverage for conditional routing, retrieval, approval gates, tool dispatch, checkpoint resumption, tasks, and API behavior.
 
-- FastAPI application with a `/health` endpoint
-- PostgreSQL-backed `Ticket` model (SQLAlchemy 2.0)
-- CRUD API for tickets: create, list (with status filter + pagination),
-  get by id, partial update
-- Pydantic v2 request/response schemas, separate from the ORM model
-- Celery worker + Redis broker: ticket creation enqueues an intake task
-  (`process_new_ticket`) that moves a ticket from `open` to
-  `in_progress` off the request path, using its own DB session
-- A LangGraph classify → route pipeline (`app/agents/graph.py`), run by
-  a chained `classify_ticket` task: classifies the ticket, and escalates
-  it if confidence is below a configurable threshold
-- Two classifier implementations behind one interface:
-  `HeuristicClassifier` (deterministic keyword matching, no external
-  dependency) and `OpenAIClassifier` (real LLM classification). The
-  pipeline uses whichever is configured — `OpenAIClassifier`
-  automatically if `OPENAI_API_KEY` is set, `HeuristicClassifier`
-  otherwise. See Known limitations (Link: https://github.com/sharanyasharma8/autonomous-ai-ticket-ops/blob/main/README.md#known-limitations) for what is and
-  isn't verified about the OpenAI path.
-- pytest test suite (41 tests) covering the API, the async tasks (Celery
-  eager mode, no broker needed), both classifiers (the OpenAI one tested
-  via an injected fake client — no network/API key needed to test it),
-  the classifier-selection logic, and the LangGraph pipeline
-- Docker Compose setup for local Postgres + Redis + the API + a worker
+## Workflow graph
 
-Not yet implemented (see Roadmap (Link: https://github.com/sharanyasharma8/autonomous-ai-ticket-ops/blob/main/README.md#roadmap)): RAG retrieval,
-evidence-based response drafting, Slack approval workflow, cloud
-deployment, evaluation harness, load testing.
+The public graph is no longer a linear classify → route pipeline.
 
-## Tech stack (current)
+\`\`\`mermaid
+flowchart TD
+    S([START]) --> C[classify]
+    C -->|confidence at or above threshold| R[retrieve_knowledge]
+    C -->|low confidence| CR[confidence_review]
+    CR -->|approved| R
+    CR -->|rejected| E[escalate]
+    R -->|no matching evidence| E
+    R -->|billing| B[billing_resolution]
+    R -->|technical| T[technical_resolution]
+    R -->|account| A[account_resolution]
+    R -->|general| G[general_resolution]
+    B --> H[human_approval]
+    T --> H
+    A --> H
+    G --> H
+    H -->|billing approved| XB[execute_billing_tool]
+    H -->|technical approved| XT[execute_technical_tool]
+    H -->|account approved| XA[execute_account_tool]
+    H -->|general approved| XG[execute_general_tool]
+    H -->|rejected| E
+    XB --> F[finalize]
+    XT --> F
+    XA --> F
+    XG --> F
+    F --> Z([END])
+    E --> Z
+\`\`\`
 
-- Python 3.12
-- FastAPI
-- SQLAlchemy 2.0
-- PostgreSQL 16
-- Redis 7 + Celery
-- LangGraph
-- OpenAI API (optional — falls back to a heuristic classifier if unset)
-- Pydantic v2
-- pytest
-- Docker / Docker Compose
+### Approval and resumability
+
+LangGraph interrupts the run at two explicit human decision points:
+
+1. Low-confidence classification must be approved before retrieval and resolution continue.
+2. A category-specific tool proposal must be approved before its tool node executes.
+
+Each graph run uses a stable thread ID derived from the ticket ID. Checkpoints preserve state across worker invocations. The approval endpoint resumes that same thread using the supplied human decision; it does not restart classification from the beginning.
+
+PostgreSQL is used for durable checkpoints when DATABASE_URL points to PostgreSQL. SQLite development and test runs use CHECKPOINT_DB_PATH. The PostgreSQL checkpointer tables are managed by LangGraph and are separate from the tickets table.
+
+The approval endpoint requires the X-Approval-Token header to match APPROVAL_API_TOKEN. Set a long, unique value before enabling approval. The reviewer field is retained as an audit label in checkpoint state; it is not an authenticated identity or a substitute for an identity provider and role-based access control.
+
+### Tool execution boundary
+
+The graph has distinct tool nodes for billing cases, technical diagnostics, account-verification cases, and general support follow-ups. The default SimulatedTicketToolExecutor is allowlisted and returns deterministic SIM references. It does not connect to real payment, identity, monitoring, or support platforms. A real integration should replace the executor implementation, add its own credentials and observability, and retain the human approval gate.
 
 ## Project structure
 
-```
+\`\`\`
 app/
-  main.py          FastAPI app, startup table creation, /health
-  config.py        Pydantic-settings configuration
-  database.py      SQLAlchemy engine/session setup
-  models.py        Ticket ORM model, TicketStatus/TicketPriority enums
-  schemas.py       Pydantic request/response schemas
-  crud.py          Data-access functions used by routes (and, later,
-                   by Celery workers / LangGraph nodes)
-  celery_app.py    Celery application instance (broker/backend = Redis)
-  tasks.py         Celery tasks: process_new_ticket, classify_ticket
   agents/
-    classifier.py  Classifier protocol, VALID_CATEGORIES, HeuristicClassifier
-    openai_classifier.py  OpenAIClassifier (real LLM classification)
-    graph.py       LangGraph classify -> route pipeline, default_classifier()
+    classifier.py         Classifier interface and heuristic classifier
+    openai_classifier.py  Optional LLM classifier
+    retrieval.py          Local knowledge retriever and document schema
+    tools.py              Allowlisted simulated ticket tools
+    checkpointing.py      SQLite/PostgreSQL checkpoint selection
+    graph.py              Conditional LangGraph workflow
   routers/
-    tickets.py     Ticket CRUD endpoints; enqueues process_new_ticket
+    tickets.py            Ticket CRUD and approval endpoint
+  tasks.py                Celery intake, graph execution, and resume tasks
+  config.py                Environment-driven settings
+  models.py                SQLAlchemy ticket model
+  schemas.py               Pydantic request/response schemas
 tests/
-  conftest.py      In-memory SQLite fixtures, Celery eager mode,
-                   TestClient with get_db override
-  test_tickets.py  API test suite
-  test_tasks.py    Async task test suite (including classify_ticket)
-  test_classifier.py  HeuristicClassifier test suite
-  test_openai_classifier.py  OpenAIClassifier test suite (fake client)
-  test_classifier_selection.py  default_classifier() factory test suite
-  test_graph.py    LangGraph pipeline test suite
-```
+  test_graph.py            Routing, retrieval, approval, tools, checkpoint tests
+  test_tasks.py            Celery task and resumability tests
+\`\`\`
 
-## Running locally
+## Local setup
 
-### Option A: Docker Compose (recommended, matches production config)
+Requirements: Python 3.12, Docker Compose, and an OpenAI API key only when testing live LLM classification.
 
-```bash
+\`\`\`bash
+cp .env.example .env
+\`\`\`
+
+Set a long, unique APPROVAL_API_TOKEN in .env before using the approval endpoint, then start the services:
+
+\`\`\`bash
 docker compose up --build
-```
+\`\`\`
 
-API available at `http://localhost:8000`. Interactive docs at
-`http://localhost:8000/docs`.
+The API is available at http://localhost:8000. Interactive API documentation is available at http://localhost:8000/docs.
 
-### Option B: Local virtualenv against SQLite (fast iteration, no Docker)
+For local SQLite development without Docker:
 
-```bash
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-DATABASE_URL=sqlite:///./dev.db uvicorn app.main:app --reload
-```
-
-## API endpoints
-
-| Method | Path                     | Description                          |
-|--------|--------------------------|---------------------------------------|
-| GET    | `/health`                | Liveness check                        |
-| POST   | `/api/v1/tickets`        | Create a ticket                       |
-| GET    | `/api/v1/tickets`        | List tickets (`status`, `limit`, `offset` query params) |
-| GET    | `/api/v1/tickets/{id}`   | Get a single ticket                   |
-| PATCH  | `/api/v1/tickets/{id}`   | Partially update a ticket             |
-
-There is intentionally no `DELETE` endpoint — tickets are treated as audit
-records from Phase 1 onward, in anticipation of the Phase 4 audit log.
-
-## Running the worker (Docker Compose starts this automatically)
-
-```bash
-celery -A app.celery_app worker --loglevel=info
-```
-
-Requires `REDIS_URL` (and `DATABASE_URL`) to be set — see `.env.example`.
-
-## Running tests
-
-```bash
+\`\`\`bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
-pytest -v
-```
+DATABASE_URL=sqlite:///./dev.db uvicorn app.main:app --reload
+\`\`\`
 
-Tests run against an in-memory SQLite database, not Postgres, and Celery
-tasks run in eager mode (synchronously, in-process, no Redis required) —
-see Known limitations (Link: https://github.com/sharanyasharma8/autonomous-ai-ticket-ops/blob/main/README.md#known-limitations).
+## API endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| GET | /health | Liveness check |
+| POST | /api/v1/tickets | Create a ticket and enqueue intake |
+| GET | /api/v1/tickets | List tickets with status and pagination filters |
+| GET | /api/v1/tickets/{id} | Get a ticket |
+| PATCH | /api/v1/tickets/{id} | Partially update a ticket |
+| POST | /api/v1/tickets/{id}/approval | Submit an approval/rejection and resume the saved graph |
+
+Approval request body:
+
+\`\`\`json
+{
+  "approved": true,
+  "reviewer": "operations-reviewer",
+  "reason": "Evidence and proposed action reviewed."
+}
+\`\`\`
+
+The request must include the configured X-Approval-Token header.
+
+A low-confidence ticket may require two separate decisions: first to proceed with evidence retrieval, then to authorize the proposed tool action. A high-confidence ticket reaches the tool-action approval gate directly. Rejections or missing retrieval evidence leave the ticket escalated.
+
+## Running tests
+
+\`\`\`bash
+pip install -r requirements-dev.txt
+pytest -v
+\`\`\`
+
+Tests use SQLite and a separate temporary SQLite checkpoint store. They exercise deterministic local classifiers, retrievers, and tool executors; they do not make live OpenAI or external-tool calls.
 
 ## Known limitations
 
-- Tests run against SQLite, not Postgres. This is fast and
-  dependency-free but doesn't exercise Postgres-specific behavior. A
-  Postgres-backed integration test (e.g. via `docker compose` in CI) is a
-  good candidate for a later polish pass.
-- No database migrations yet. Tables are created directly via
-  `Base.metadata.create_all()`. Alembic should be introduced once the
-  schema starts changing across phases (Phase 2 onward), rather than
-  before it's needed.
-- No authentication/authorization on the API yet. Fine for local
-  development; will need addressing before any real deployment.
-- `OpenAIClassifier`'s network path is unverified. Its prompt
-  construction, response parsing, category validation, and
-  failure-handling are unit tested against an injected fake client
-  (`tests/test_openai_classifier.py`) — but no test here makes a real
-  call to OpenAI's API. Set `OPENAI_API_KEY` and manually verify a
-  ticket actually gets classified sensibly before relying on this in
-  anything real.
-- No retry/dead-letter handling for the async tasks yet. If a
-  worker fails mid-task, the ticket simply stays in its last committed
-  state — there's no automatic reprocessing.
-- The LangGraph pipeline is linear (classify → route → end). There's
-  no branch to a retrieval/resolution node because that agent doesn't
-  exist yet (Phase 3).
-- Celery eager-mode tests share a single in-memory SQLite connection
-  (via `StaticPool`) across the API's session and each task's own
-  session. This is correct for sequential, single-threaded test
-  execution but is a SQLite testing artifact, not how Postgres sessions
-  will behave in production.
-
-## Roadmap
-
-- Phase 3 — RAG Resolution: Qdrant knowledge base, retrieval agent,
-  evidence-grounded response drafting.
-- Phase 4 — Human Approval + Cloud: Slack approval workflow, audit
-  trail, AWS ECS deployment, CloudWatch observability.
-- Phase 5 — Evaluation + Load Testing: classifier precision/recall/F1,
-  RAG retrieval quality, Locust-based throughput/latency measurement.
-- Phase 6 — Production Polish: CI/CD, architecture diagrams, expanded
-  error handling and documentation.
-
-All performance/quality numbers referenced in this project (throughput,
-latency, precision/recall, etc.) will come from actual measured test runs
-against this codebase — none are invented or estimated.
+- The default retrieval corpus is a small in-repository demonstration knowledge base, not a production Qdrant/vector-search deployment.
+- Tool nodes execute only simulated, allowlisted operations. No real ticketing, payment, identity, monitoring, or Slack integration is connected.
+- Human approval is submitted through a token-protected REST API. A Slack or web approval UI and reviewer identity provider are not implemented.
+- The shared approval token is a basic endpoint gate, not per-user authentication or role-based authorization. Deployments need identity-aware access control, audit retention, and secret rotation.
+- The PostgreSQL checkpointer is appropriate for durable worker restarts, but deployment-level concurrency, retention, access control, and backup policies still require operational validation.
+- OpenAI classifier parsing and failure handling are unit tested with a fake client. A real network call to OpenAI has not been verified by the test suite.
+- API authentication/authorization beyond the approval-token gate, Alembic migrations, production observability, formal graph evaluation, and load testing remain future work.

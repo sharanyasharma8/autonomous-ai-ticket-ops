@@ -30,6 +30,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://ticketops:ticketops@postgres:5432/ticketops
       REDIS_URL: redis://redis:6379/0
+      APPROVAL_API_TOKEN: ${APPROVAL_API_TOKEN:-}
     ports:
       - "8000:8000"
     depends_on:

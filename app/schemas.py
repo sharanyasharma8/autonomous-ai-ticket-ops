@@ -1,9 +1,4 @@
-"""
-Pydantic request/response schemas.
-
-Separate from ORM models to allow independent evolution
-and to validate/coerce incoming data.
-"""
+"""Pydantic request/response schemas for the ticket API."""
 from datetime import datetime
 from typing import Optional
 from uuid import UUID
@@ -13,6 +8,7 @@ from pydantic import BaseModel, EmailStr, Field
 
 class TicketCreate(BaseModel):
     """Incoming ticket creation request."""
+
     requester_email: EmailStr
     title: str = Field(..., min_length=1, max_length=255)
     description: str = Field(..., min_length=1)
@@ -21,14 +17,24 @@ class TicketCreate(BaseModel):
 
 class TicketUpdate(BaseModel):
     """Partial ticket update."""
+
     priority: Optional[str] = Field(None, pattern="^(low|medium|high)$")
     status: Optional[str] = Field(None, pattern="^(open|in_progress|escalated|resolved)$")
     category: Optional[str] = None
     confidence_score: Optional[float] = None
 
 
+class TicketApproval(BaseModel):
+    """Human decision submitted to resume a paused graph."""
+
+    approved: bool
+    reviewer: str = Field(..., min_length=1, max_length=120)
+    reason: Optional[str] = Field(default=None, max_length=1000)
+
+
 class TicketRead(BaseModel):
     """Ticket response model."""
+
     id: UUID
     requester_email: str
     title: str
@@ -46,5 +52,6 @@ class TicketRead(BaseModel):
 
 class TicketList(BaseModel):
     """List response wrapper."""
+
     total: int
     items: list[TicketRead]

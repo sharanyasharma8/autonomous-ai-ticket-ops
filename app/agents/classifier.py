@@ -8,10 +8,7 @@ project roadmap. It exists so the classify -> route -> update-ticket
 pipeline can be built and tested for real today, without an API key or
 live network calls.
 
-Swapping in a real classifier later means writing a new class that
-satisfies this same Protocol (e.g. `OpenAIClassifier`) and changing one
-line in app/agents/graph.py - nothing else in the pipeline should need
-to change.
+The graph depends only on this Protocol, so either implementation can be injected without changing routing or resolution nodes.
 """
 from dataclasses import dataclass
 from typing import Protocol

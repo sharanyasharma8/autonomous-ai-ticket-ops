@@ -22,7 +22,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Autonomous AI Ticket Operations Platform",
-    description="Backend for AI-assisted ticket classification and routing",
+    description="Checkpointed ticket classification, evidence retrieval, and human-approved resolution",
     version="1.0.0",
     lifespan=lifespan,
 )
