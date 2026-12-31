@@ -1,14 +1,8 @@
-"""Checkpointed LangGraph workflow for classifying and resolving support tickets.
-
-The graph deliberately separates classification, evidence retrieval,
-resolution planning, human approval, and tool execution. Its default tools
-are simulated and side-effect-free; production integrations must preserve
-the approval node and use the allowlisted tool interface.
-"""
+"""Checkpointed LangGraph workflow for classifying and resolving support tickets."""
 import os
+import uuid
 from typing import Any, TypedDict
 
-# Ticket state contains JSON-compatible data only; keep checkpoint deserialization strict.
 os.environ.setdefault("LANGGRAPH_STRICT_MSGPACK", "true")
 
 from langgraph.checkpoint.memory import InMemorySaver
@@ -22,7 +16,7 @@ from app.agents.classifier import (
     HeuristicClassifier,
 )
 from app.agents.retrieval import InMemoryKnowledgeRetriever, KnowledgeRetriever
-from app.agents.tools import SimulatedTicketToolExecutor, TicketToolExecutor
+from app.agents.tools import TicketToolExecutor
 from app.config import Settings, get_settings
 
 
@@ -34,6 +28,8 @@ class TicketState(TypedDict, total=False):
     confidence: float
     decision: str
     approval_stage: str | None
+    approval_nonce: str | None
+    approval_id: str | None
     confidence_review_approved: bool
     action_approved: bool
     approval_reviewer: str | None
@@ -47,19 +43,19 @@ class TicketState(TypedDict, total=False):
     tool_name: str
     tool_input: dict[str, object]
     tool_result: dict[str, object]
+    tool_success: bool
 
 
 def make_classify_node(classifier: Classifier, confidence_threshold: float):
     def classify_node(state: TicketState) -> dict[str, Any]:
-        result: ClassificationResult = classifier.classify(
-            state["title"], state["description"]
-        )
+        result: ClassificationResult = classifier.classify(state["title"], state["description"])
         needs_review = result.confidence < confidence_threshold
         return {
             "category": result.category,
             "confidence": result.confidence,
             "decision": "escalate" if needs_review else "continue",
             "approval_stage": "confidence_review" if needs_review else None,
+            "approval_nonce": str(uuid.uuid4()) if needs_review else None,
             "escalation_reason": (
                 "Classification confidence is below the configured threshold."
                 if needs_review
@@ -73,13 +69,12 @@ def make_classify_node(classifier: Classifier, confidence_threshold: float):
 def default_classifier(settings_override: Settings | None = None) -> Classifier:
     """Use the configured LLM classifier or the deterministic local fallback."""
     active_settings = settings_override or get_settings()
-    if active_settings.openai_api_key:
+    api_key_secret = active_settings.openai_api_key
+    api_key = api_key_secret.get_secret_value() if api_key_secret else ""
+    if api_key:
         from app.agents.openai_classifier import OpenAIClassifier
 
-        return OpenAIClassifier(
-            api_key=active_settings.openai_api_key,
-            model=active_settings.openai_model,
-        )
+        return OpenAIClassifier(api_key=api_key, model=active_settings.openai_model)
     return HeuristicClassifier()
 
 
@@ -89,6 +84,7 @@ def _confidence_review_node(state: TicketState) -> dict[str, Any]:
         {
             "stage": "confidence_review",
             "ticket_id": state["ticket_id"],
+            "approval_nonce": state.get("approval_nonce"),
             "category": state.get("category"),
             "confidence": state.get("confidence"),
             "reason": state.get("escalation_reason"),
@@ -99,13 +95,16 @@ def _confidence_review_node(state: TicketState) -> dict[str, Any]:
         }
     )
     approval = response if isinstance(response, dict) else {}
-    approved = approval.get("approved") is True
+    approval_id = approval.get("approval_id")
+    approved = approval.get("approved") is True and bool(approval_id)
     reason = approval.get("reason")
     return {
         "confidence_review_approved": approved,
         "approval_reviewer": approval.get("reviewer"),
         "approval_reason": reason,
+        "approval_id": approval_id,
         "approval_stage": None,
+        "approval_nonce": None,
         "decision": "continue" if approved else "escalate",
         "escalation_reason": (
             None
@@ -133,15 +132,12 @@ def make_retrieval_node(retriever: KnowledgeRetriever):
             }
             for document in documents
         ]
-        return {
-            "retrieved_documents": retrieved,
-            "evidence_found": bool(retrieved),
-        }
+        return {"retrieved_documents": retrieved, "evidence_found": bool(retrieved)}
 
     return retrieve_node
 
 
-def make_resolution_node(tool_name: str, resolution_type: str, summary: str):
+def make_resolution_node(resolution_type: str, summary: str):
     def resolution_node(state: TicketState) -> dict[str, Any]:
         documents = state.get("retrieved_documents", [])
         evidence_titles = ", ".join(document["title"] for document in documents)
@@ -149,28 +145,38 @@ def make_resolution_node(tool_name: str, resolution_type: str, summary: str):
             f"{summary} Guidance reviewed: {evidence_titles}. "
             "This is a draft for human review, not a completed external action."
         )
+        category = state.get("category", "general")
+        tool_name = "run_ticket_diagnostics" if category == "technical" else "create_support_case"
+        tool_input: dict[str, object] = {"ticket_id": state["ticket_id"]}
+        if tool_name == "create_support_case":
+            tool_input.update(
+                {
+                    "category": category,
+                    "summary": summary,
+                    "evidence_ids": [document["id"] for document in documents],
+                }
+            )
         return {
             "resolution_type": resolution_type,
             "resolution_summary": summary,
             "response_draft": response_draft,
             "tool_name": tool_name,
-            "tool_input": {
-                "ticket_id": state["ticket_id"],
-                "category": state.get("category", "general"),
-                "evidence_ids": [document["id"] for document in documents],
-            },
+            "tool_input": tool_input,
             "approval_stage": "tool_execution",
+            "approval_nonce": str(uuid.uuid4()),
+            "approval_id": None,
         }
 
     return resolution_node
 
 
 def _human_approval_node(state: TicketState) -> dict[str, Any]:
-    """Interrupt before every tool call; resume data is treated as untrusted."""
+    """Interrupt before every tool call and bind the approval to one nonce."""
     response = interrupt(
         {
             "stage": "tool_execution",
             "ticket_id": state["ticket_id"],
+            "approval_nonce": state.get("approval_nonce"),
             "category": state.get("category"),
             "tool_name": state.get("tool_name"),
             "tool_input": state.get("tool_input", {}),
@@ -184,13 +190,23 @@ def _human_approval_node(state: TicketState) -> dict[str, Any]:
         }
     )
     approval = response if isinstance(response, dict) else {}
-    approved = approval.get("approved") is True
+    approval_id = approval.get("approval_id")
+    approved = approval.get("approved") is True and bool(approval_id)
     reason = approval.get("reason")
+    tool_input = dict(state.get("tool_input", {}))
+    if approved:
+        tool_input["approval_id"] = str(approval_id)
+        tool_input["idempotency_key"] = (
+            f"{state['ticket_id']}:{state['tool_name']}:{approval_id}"
+        )
     return {
         "action_approved": approved,
         "approval_reviewer": approval.get("reviewer"),
         "approval_reason": reason,
+        "approval_id": approval_id,
+        "tool_input": tool_input,
         "approval_stage": None,
+        "approval_nonce": None,
         "decision": "continue" if approved else "escalate",
         "escalation_reason": (
             None
@@ -202,12 +218,25 @@ def _human_approval_node(state: TicketState) -> dict[str, Any]:
 
 def make_tool_node(executor: TicketToolExecutor, tool_name: str):
     def execute_node(state: TicketState) -> dict[str, Any]:
-        receipt = executor.execute(
-            tool_name=tool_name,
-            ticket_id=state["ticket_id"],
-            arguments=state.get("tool_input", {}),
-        )
-        return {"tool_result": receipt}
+        try:
+            receipt = executor.execute(
+                tool_name=tool_name,
+                ticket_id=state["ticket_id"],
+                arguments=state.get("tool_input", {}),
+            )
+        except Exception as exc:
+            return {
+                "tool_success": False,
+                "tool_result": {
+                    "tool_name": tool_name,
+                    "status": "failed",
+                    "error_code": getattr(exc, "code", "TOOL_EXECUTION_FAILED"),
+                    "message": str(exc)[:500],
+                    "retryable": bool(getattr(exc, "retryable", False)),
+                },
+                "escalation_reason": "The approved tool operation failed and requires manual handling.",
+            }
+        return {"tool_success": True, "tool_result": receipt}
 
     return execute_node
 
@@ -216,8 +245,7 @@ def _escalate_node(state: TicketState) -> dict[str, Any]:
     return {
         "decision": "escalate",
         "approval_stage": None,
-        "escalation_reason": state.get("escalation_reason")
-        or "The ticket requires manual handling.",
+        "escalation_reason": state.get("escalation_reason") or "The ticket requires manual handling.",
     }
 
 
@@ -226,8 +254,7 @@ def _finalize_node(state: TicketState) -> dict[str, Any]:
         "decision": "resolved",
         "approval_stage": None,
         "escalation_reason": None,
-        "resolution_summary": state.get("resolution_summary")
-        or "The approved ticket operation completed.",
+        "resolution_summary": state.get("resolution_summary") or "The approved ticket operation completed.",
     }
 
 
@@ -241,12 +268,16 @@ def _route_after_retrieval(state: TicketState) -> str:
 def _route_after_action_approval(state: TicketState) -> str:
     if state.get("action_approved") is not True:
         return "reject"
-    return {
-        "create_billing_case": "billing",
-        "run_technical_diagnostics": "technical",
-        "create_account_verification_case": "account",
-        "create_general_followup": "general",
-    }.get(state.get("tool_name", ""), "reject")
+    if state.get("tool_name") == "run_ticket_diagnostics":
+        return "technical"
+    if state.get("tool_name") == "create_support_case":
+        category = state.get("category")
+        return category if category in {"billing", "account", "general"} else "reject"
+    return "reject"
+
+
+def _route_after_tool_execution(state: TicketState) -> str:
+    return "finalize" if state.get("tool_success") is True else "escalate"
 
 
 def build_graph(
@@ -256,16 +287,16 @@ def build_graph(
     checkpointer: object | None = None,
     settings_override: Settings | None = None,
 ):
-    """Build the workflow with injectable dependencies and a durable saver.
-
-    When no checkpointer is passed, an in-memory saver is used for examples
-    and isolated tests. Worker tasks use open_ticket_graph(), which selects
-    a persistent SQLite or PostgreSQL checkpointer from application config.
-    """
+    """Build the workflow with injectable dependencies and a persistent checkpointer."""
     active_settings = settings_override or get_settings()
     active_classifier = classifier or default_classifier(active_settings)
     active_retriever = retriever or InMemoryKnowledgeRetriever()
-    active_executor = tool_executor or SimulatedTicketToolExecutor()
+    if tool_executor is None:
+        from app.mcp.client import default_mcp_tool_executor
+
+        active_executor = default_mcp_tool_executor(active_settings)
+    else:
+        active_executor = tool_executor
 
     graph = StateGraph(TicketState)
     graph.add_node(
@@ -280,7 +311,6 @@ def build_graph(
     graph.add_node(
         "billing_resolution",
         make_resolution_node(
-            "create_billing_case",
             "billing",
             "Prepare a billing support case using the retrieved payment guidance.",
         ),
@@ -288,15 +318,13 @@ def build_graph(
     graph.add_node(
         "technical_resolution",
         make_resolution_node(
-            "run_technical_diagnostics",
             "technical",
-            "Prepare a technical diagnostic case using the retrieved incident guidance.",
+            "Prepare read-only ticket diagnostics using the retrieved incident guidance.",
         ),
     )
     graph.add_node(
         "account_resolution",
         make_resolution_node(
-            "create_account_verification_case",
             "account",
             "Prepare an account verification case; do not change credentials automatically.",
         ),
@@ -304,28 +332,15 @@ def build_graph(
     graph.add_node(
         "general_resolution",
         make_resolution_node(
-            "create_general_followup",
             "general",
             "Prepare a general support follow-up using the retrieved triage guidance.",
         ),
     )
     graph.add_node("human_approval", _human_approval_node)
-    graph.add_node(
-        "execute_billing_tool",
-        make_tool_node(active_executor, "create_billing_case"),
-    )
-    graph.add_node(
-        "execute_technical_tool",
-        make_tool_node(active_executor, "run_technical_diagnostics"),
-    )
-    graph.add_node(
-        "execute_account_tool",
-        make_tool_node(active_executor, "create_account_verification_case"),
-    )
-    graph.add_node(
-        "execute_general_tool",
-        make_tool_node(active_executor, "create_general_followup"),
-    )
+    graph.add_node("execute_billing_tool", make_tool_node(active_executor, "create_support_case"))
+    graph.add_node("execute_technical_tool", make_tool_node(active_executor, "run_ticket_diagnostics"))
+    graph.add_node("execute_account_tool", make_tool_node(active_executor, "create_support_case"))
+    graph.add_node("execute_general_tool", make_tool_node(active_executor, "create_support_case"))
     graph.add_node("escalate", _escalate_node)
     graph.add_node("finalize", _finalize_node)
 
@@ -334,17 +349,14 @@ def build_graph(
         "classify",
         lambda state: (
             "retrieve"
-            if state.get("confidence", 0.0)
-            >= active_settings.classification_confidence_threshold
+            if state.get("confidence", 0.0) >= active_settings.classification_confidence_threshold
             else "review"
         ),
         {"retrieve": "retrieve_knowledge", "review": "confidence_review"},
     )
     graph.add_conditional_edges(
         "confidence_review",
-        lambda state: (
-            "retrieve" if state.get("confidence_review_approved") is True else "reject"
-        ),
+        lambda state: "retrieve" if state.get("confidence_review_approved") is True else "reject",
         {"retrieve": "retrieve_knowledge", "reject": "escalate"},
     )
     graph.add_conditional_edges(
@@ -384,14 +396,15 @@ def build_graph(
         "execute_account_tool",
         "execute_general_tool",
     ):
-        graph.add_edge(tool_node, "finalize")
+        graph.add_conditional_edges(
+            tool_node,
+            _route_after_tool_execution,
+            {"finalize": "finalize", "escalate": "escalate"},
+        )
 
     graph.add_edge("escalate", END)
     graph.add_edge("finalize", END)
-
     return graph.compile(checkpointer=checkpointer or InMemorySaver())
 
 
-# Convenient in-memory graph for local inspection and isolated graph tests.
-# Celery workers use the persistent graph factory in checkpointing.py.
 ticket_graph = build_graph()

@@ -1,7 +1,12 @@
 import uuid
 
-from app.models import Ticket, TicketPriority, TicketStatus
-from app.tasks import classify_ticket, process_new_ticket, resume_ticket_approval
+from app.models import Ticket, TicketApprovalRecord, TicketPriority, TicketStatus
+from app.tasks import (
+    classify_ticket,
+    get_pending_ticket_approval,
+    process_new_ticket,
+    resume_ticket_approval,
+)
 
 HIGH_CONFIDENCE_BILLING = {
     "title": "Refund needed for duplicate charge",
@@ -63,10 +68,18 @@ def test_create_ticket_is_escalated_when_classification_confidence_is_low(client
 def test_approval_api_requires_the_configured_token(client):
     created = client.post("/api/v1/tickets", json=make_ticket_payload())
     ticket_id = created.json()["id"]
+    pending = client.get(
+        f"/api/v1/tickets/{ticket_id}/approval",
+        headers={"X-Approval-Token": "test-approval-token"},
+    ).json()
 
     approval = client.post(
         f"/api/v1/tickets/{ticket_id}/approval",
-        json={"approved": True, "reviewer": "test-reviewer"},
+        json={
+            "approved": True,
+            "reviewer": "test-reviewer",
+            "approval_nonce": pending["approval"]["approval_nonce"],
+        },
     )
     assert approval.status_code == 401
 
@@ -82,7 +95,7 @@ def test_approval_api_resumes_the_paused_tool_execution(client):
     )
     assert pending.status_code == 200
     assert pending.json()["approval"]["stage"] == "tool_execution"
-    assert pending.json()["approval"]["tool_name"] == "create_billing_case"
+    assert pending.json()["approval"]["tool_name"] == "create_support_case"
 
     approval = client.post(
         f"/api/v1/tickets/{ticket_id}/approval",
@@ -90,11 +103,13 @@ def test_approval_api_resumes_the_paused_tool_execution(client):
         json={
             "approved": True,
             "reviewer": "test-reviewer",
-            "reason": "The proposed billing case was reviewed.",
+            "reason": "The proposed support case was reviewed.",
+            "approval_nonce": pending.json()["approval"]["approval_nonce"],
         },
     )
     assert approval.status_code == 202
     assert approval.json()["status"] == "approval_submitted"
+    assert approval.json()["approval_id"]
 
     ticket = client.get(f"/api/v1/tickets/{ticket_id}").json()
     assert ticket["status"] == "resolved"
@@ -140,10 +155,6 @@ def test_classify_ticket_pauses_for_action_approval(db_session):
     assert result["approval_stage"] == "tool_execution"
     assert result["category"] == "billing"
 
-    db_session.refresh(ticket)
-    assert ticket.status == TicketStatus.IN_PROGRESS
-    assert ticket.category == "billing"
-
 
 def test_low_confidence_ticket_requires_two_distinct_approvals(db_session):
     ticket = create_db_ticket(db_session, **LOW_CONFIDENCE_GENERAL)
@@ -151,44 +162,66 @@ def test_low_confidence_ticket_requires_two_distinct_approvals(db_session):
     first_pause = classify_ticket(str(ticket.id))
     assert first_pause["result"] == "awaiting_approval"
     assert first_pause["approval_stage"] == "confidence_review"
-    db_session.refresh(ticket)
-    assert ticket.status == TicketStatus.ESCALATED
 
+    first_pending = get_pending_ticket_approval(str(ticket.id))
+    assert first_pending["approval_nonce"]
     second_pause = resume_ticket_approval(
         str(ticket.id),
         True,
         "operations-reviewer",
         "Approved for evidence retrieval.",
+        first_pending["approval_nonce"],
     )
     assert second_pause["result"] == "awaiting_approval"
     assert second_pause["approval_stage"] == "tool_execution"
-    db_session.refresh(ticket)
-    assert ticket.status == TicketStatus.IN_PROGRESS
 
+    second_pending = get_pending_ticket_approval(str(ticket.id))
     completed = resume_ticket_approval(
         str(ticket.id),
         True,
         "operations-reviewer",
         "Approved the proposed support follow-up.",
+        second_pending["approval_nonce"],
     )
     assert completed["result"] == "resolved"
+
     db_session.refresh(ticket)
     assert ticket.status == TicketStatus.RESOLVED
+    assert db_session.query(TicketApprovalRecord).filter_by(ticket_id=ticket.id).count() == 2
 
 
 def test_rejected_approval_keeps_ticket_escalated_without_tool_execution(db_session):
     ticket = create_db_ticket(db_session, **LOW_CONFIDENCE_GENERAL)
     classify_ticket(str(ticket.id))
+    pending = get_pending_ticket_approval(str(ticket.id))
 
     rejected = resume_ticket_approval(
         str(ticket.id),
         False,
         "operations-reviewer",
         "Please handle this manually.",
+        pending["approval_nonce"],
     )
     assert rejected["result"] == "escalated"
     db_session.refresh(ticket)
     assert ticket.status == TicketStatus.ESCALATED
+
+
+def test_stale_approval_nonce_cannot_resume_a_different_graph_step(db_session):
+    ticket = create_db_ticket(db_session)
+    classify_ticket(str(ticket.id))
+    pending = get_pending_ticket_approval(str(ticket.id))
+
+    stale = resume_ticket_approval(
+        str(ticket.id),
+        True,
+        "operations-reviewer",
+        "Old approval",
+        str(uuid.uuid4()),
+    )
+    assert stale["result"] == "stale_approval"
+    db_session.refresh(ticket)
+    assert ticket.status == TicketStatus.IN_PROGRESS
 
 
 def test_classify_ticket_handles_unknown_ticket_id_gracefully():

@@ -1,3 +1,4 @@
+import uuid
 from dataclasses import dataclass
 
 import pytest
@@ -49,7 +50,18 @@ class RecordingExecutor:
         }
 
 
-def make_graph(category="billing", confidence=0.9, retriever=None, executor=None, checkpointer=None):
+class FailingExecutor:
+    def execute(self, tool_name, ticket_id, arguments):
+        raise RuntimeError("temporary upstream failure")
+
+
+def make_graph(
+    category="billing",
+    confidence=0.9,
+    retriever=None,
+    executor=None,
+    checkpointer=None,
+):
     return build_graph(
         classifier=FakeClassifier(category=category, confidence=confidence),
         retriever=retriever or MatchingRetriever(),
@@ -81,6 +93,7 @@ def resume(graph, config, approved, reason="reviewed"):
                 "approved": approved,
                 "reviewer": "test-reviewer",
                 "reason": reason,
+                "approval_id": str(uuid.uuid4()),
             }
         ),
         config=config,
@@ -94,9 +107,10 @@ def test_high_confidence_routes_to_category_resolution_and_pauses_before_tool():
     assert result["category"] == "billing"
     assert result["confidence"] == 0.9
     assert result["resolution_type"] == "billing"
-    assert result["tool_name"] == "create_billing_case"
+    assert result["tool_name"] == "create_support_case"
     assert result["approval_stage"] == "tool_execution"
     assert result["__interrupt__"][0].value["stage"] == "tool_execution"
+    assert result["__interrupt__"][0].value["approval_nonce"]
 
 
 def test_low_confidence_requires_human_review_before_retrieval():
@@ -124,10 +138,10 @@ def test_approved_low_confidence_review_continues_to_separate_action_approval():
 @pytest.mark.parametrize(
     ("category", "tool_name"),
     [
-        ("billing", "create_billing_case"),
-        ("technical", "run_technical_diagnostics"),
-        ("account", "create_account_verification_case"),
-        ("general", "create_general_followup"),
+        ("billing", "create_support_case"),
+        ("technical", "run_ticket_diagnostics"),
+        ("account", "create_support_case"),
+        ("general", "create_support_case"),
     ],
 )
 def test_retrieval_routes_to_distinct_resolution_and_tool_nodes(category, tool_name):
@@ -160,7 +174,7 @@ def test_rejected_tool_approval_never_executes_tool():
     assert executor.calls == []
 
 
-def test_approved_tool_runs_only_the_allowlisted_simulated_executor():
+def test_approved_tool_runs_only_the_allowlisted_executor():
     executor = RecordingExecutor()
     graph = make_graph(executor=executor)
     result, config = invoke(graph)
@@ -169,7 +183,18 @@ def test_approved_tool_runs_only_the_allowlisted_simulated_executor():
     assert completed["decision"] == "resolved"
     assert completed["tool_result"]["status"] == "simulated"
     assert completed["tool_result"]["external_side_effects"] is False
-    assert [call[0] for call in executor.calls] == ["create_billing_case"]
+    assert [call[0] for call in executor.calls] == ["create_support_case"]
+    assert executor.calls[0][2]["approval_id"]
+
+
+def test_tool_failure_escalates_instead_of_marking_ticket_resolved():
+    graph = make_graph(executor=FailingExecutor())
+    _, config = invoke(graph)
+
+    failed = resume(graph, config, approved=True)
+    assert failed["decision"] == "escalate"
+    assert failed["tool_result"]["status"] == "failed"
+    assert "approved tool operation failed" in failed["escalation_reason"]
 
 
 def test_sqlite_checkpoint_resumes_after_graph_is_rebuilt(tmp_path):

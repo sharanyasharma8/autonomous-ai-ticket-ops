@@ -18,7 +18,8 @@ router = APIRouter(prefix="/tickets", tags=["tickets"])
 
 def _require_approval_token(approval_token: str | None) -> None:
     """Fail closed unless the configured shared approval token is presented."""
-    configured_token = get_settings().approval_api_token
+    configured_secret = get_settings().approval_api_token
+    configured_token = configured_secret.get_secret_value() if configured_secret else None
     if not configured_token:
         raise HTTPException(
             status_code=503,
@@ -63,7 +64,7 @@ def read_pending_approval(
     approval_token: str | None = Header(default=None, alias="X-Approval-Token"),
     db: Session = Depends(get_db),
 ):
-    """Return the checkpointed request being presented to the human reviewer."""
+    """Return the exact checkpointed request being presented to the reviewer."""
     _require_approval_token(approval_token)
     ticket = crud.get_ticket(db, ticket_id)
     if ticket is None:
@@ -82,7 +83,7 @@ def submit_ticket_approval(
     approval_token: str | None = Header(default=None, alias="X-Approval-Token"),
     db: Session = Depends(get_db),
 ):
-    """Submit a human decision and resume the graph from its saved checkpoint."""
+    """Submit a human decision and resume the exact saved graph interrupt."""
     _require_approval_token(approval_token)
     ticket = crud.get_ticket(db, ticket_id)
     if ticket is None:
@@ -94,15 +95,19 @@ def submit_ticket_approval(
             detail="Ticket is not awaiting a graph approval.",
         )
 
+    approval_id = str(uuid.uuid4())
     task = resume_ticket_approval.delay(
         str(ticket_id),
         payload.approved,
         payload.reviewer,
         payload.reason,
+        payload.approval_nonce,
+        approval_id,
     )
     return {
         "ticket_id": str(ticket_id),
         "status": "approval_submitted",
+        "approval_id": approval_id,
         "task_id": task.id,
     }
 

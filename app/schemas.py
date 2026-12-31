@@ -25,10 +25,11 @@ class TicketUpdate(BaseModel):
 
 
 class TicketApproval(BaseModel):
-    """Human decision submitted to resume a paused graph."""
+    """Human decision bound to the nonce shown by the pending approval endpoint."""
 
     approved: bool
     reviewer: str = Field(..., min_length=1, max_length=120)
+    approval_nonce: str = Field(..., min_length=16, max_length=64)
     reason: Optional[str] = Field(default=None, max_length=1000)
 
 
