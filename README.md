@@ -22,7 +22,7 @@ The default knowledge base is local and deterministic. Tool execution is intenti
 
 The public graph is no longer a linear classify → route pipeline.
 
-\`\`\`mermaid
+```mermaid
 flowchart TD
     S([START]) --> C[classify]
     C -->|confidence at or above threshold| R[retrieve_knowledge]
@@ -49,7 +49,7 @@ flowchart TD
     XG --> F
     F --> Z([END])
     E --> Z
-\`\`\`
+```
 
 ### Approval and resumability
 
@@ -70,7 +70,7 @@ The graph has distinct tool nodes for billing cases, technical diagnostics, acco
 
 ## Project structure
 
-\`\`\`
+```
 app/
   agents/
     classifier.py         Classifier interface and heuristic classifier
@@ -88,32 +88,32 @@ app/
 tests/
   test_graph.py            Routing, retrieval, approval, tools, checkpoint tests
   test_tasks.py            Celery task and resumability tests
-\`\`\`
+```
 
 ## Local setup
 
 Requirements: Python 3.12, Docker Compose, and an OpenAI API key only when testing live LLM classification.
 
-\`\`\`bash
+```bash
 cp .env.example .env
-\`\`\`
+```
 
 Set a long, unique APPROVAL_API_TOKEN in .env before using the approval endpoint, then start the services:
 
-\`\`\`bash
+```bash
 docker compose up --build
-\`\`\`
+```
 
 The API is available at http://localhost:8000. Interactive API documentation is available at http://localhost:8000/docs.
 
 For local SQLite development without Docker:
 
-\`\`\`bash
+```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
 DATABASE_URL=sqlite:///./dev.db uvicorn app.main:app --reload
-\`\`\`
+```
 
 ## API endpoints
 
@@ -123,18 +123,19 @@ DATABASE_URL=sqlite:///./dev.db uvicorn app.main:app --reload
 | POST | /api/v1/tickets | Create a ticket and enqueue intake |
 | GET | /api/v1/tickets | List tickets with status and pagination filters |
 | GET | /api/v1/tickets/{id} | Get a ticket |
+| GET | /api/v1/tickets/{id}/approval | Inspect a pending approval using the approval token |
 | PATCH | /api/v1/tickets/{id} | Partially update a ticket |
 | POST | /api/v1/tickets/{id}/approval | Submit an approval/rejection and resume the saved graph |
 
 Approval request body:
 
-\`\`\`json
+```json
 {
   "approved": true,
   "reviewer": "operations-reviewer",
   "reason": "Evidence and proposed action reviewed."
 }
-\`\`\`
+```
 
 The request must include the configured X-Approval-Token header.
 
@@ -142,10 +143,10 @@ A low-confidence ticket may require two separate decisions: first to proceed wit
 
 ## Running tests
 
-\`\`\`bash
+```bash
 pip install -r requirements-dev.txt
 pytest -v
-\`\`\`
+```
 
 Tests use SQLite and a separate temporary SQLite checkpoint store. They exercise deterministic local classifiers, retrievers, and tool executors; they do not make live OpenAI or external-tool calls.
 
