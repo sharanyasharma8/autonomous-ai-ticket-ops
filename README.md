@@ -20,7 +20,7 @@ The default knowledge base is local and deterministic. Tool execution is intenti
 
 ## Workflow graph
 
-The public graph is no longer a linear classify → route pipeline.
+The graph in this change replaces the linear classify → route pipeline.
 
 ```mermaid
 flowchart TD
